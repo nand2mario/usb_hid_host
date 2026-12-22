@@ -1,100 +1,81 @@
-## usb_hid_host - a compact USB HID host core
+# usb_hid_host — a Versatile Compact USB HID Host Core
 
-nand2mario, 8/2023
+nand2mario 12/2026
 
-This is based on the USB-HID work in [hi631's NES core for Tang Nano 9K](https://qiita.com/hi631/items/4f263ca676e4be14b9f8)
-and [UKP in FPGA pc8001](http://kwhr0.g2.xrea.com/hard/pc8001.html). Thanks to the authors.
+`usb_hid_host` is an all-in-one, vendor-independent USB 2.0 Full-Speed (12 Mbps) and Low-Speed (1.5 Mbps) host core for small FPGAs. It connects directly to the USB `D+`/`D-` pins through 3.3 V GPIO (no external PHY IC required) and decodes keyboards, mice, generic HID gamepads, Xbox 360/XInput controllers, Nintendo Switch Pro controllers, 4-port USB hubs, and (optionally) USB-MIDI in **~589–868 LUTs** and **2–5 BRAMs**.
 
-## Design overview
+For ultra-tight designs that only need USB 1.1 Low-Speed HID, setting `MINIMAL=1` selects the original 12 MHz UKP microcode engine (~300 LUTs, 1 BRAM). See [usb_hid_host_ukp.md](usb_hid_host_ukp.md) for the UKP architecture.
 
-This core is built to handle USB keyboards, mice and gamepads because I found no suitable options for small FPGAs like the Tang Nano series and boards with Lattice ice40/ECP5. The features of the design are,
+## Why a Bit-Serial CPU + Soft USB PHY?
 
-  * A small and efficient USB host controller core capable of supporting common HID devices such as keyboards, mice and gamepads.
-  * No CPU is required. The core handles all layers of the USB protocol relevant to HID devices.
-  * No USB interface IC (PHY) needed. The core communciates directly through the D+/D- USB pins.
-  * USB low-speed (1.5Mbps), utilizing a single 12Mhz clock. 
+Real-world USB Full-Speed devices require dynamic descriptor parsing, multi-interface enumeration, HID Report Descriptor parsing, hub port management, and device-specific initialization (such as Xbox 360 LED/rumble or Switch Pro wake commands). Implementing all of that in fixed RTL or hand-written microcode quickly outgrows a small FPGA.
 
-To make USB work is actually tricky. USB is designed to be implemented with both hardware and software. So a CPU is normally needed. The UKP and hi631's design uses a tiny microcode processor to be just able to support keyboards and a specific gamepad. This core extended the original design by adding mouse support, automatic detecting all three types of devices, and accomodating various types of gamepads (tested with 5 different gamepads).
+Instead, `usb_hid_host` pairs a bit-serial RISC-V CPU with a soft USB PHY/SIE in a single 48 MHz clock domain:
 
-## Get the sample projects to work 
-
-For the Tang Nano demo project to work, follow this diagram to connect a USB-A Female connector to Tang Nano 20K.
-```
-    __ 
-+--|  |--+
-|  +--+  | 5V  ------------ VBUS of USB
-|        | GND ------------ GND of USB
-|        | 76    
-|        | 80              
-|        | 42  ------------ D- of USB
-|        | 41  ------------ D+ of USB
-|        | 
-|        |
-|        |
-|        |
-| .____. |
-+-|HDMI|-+
-  +----+
+```text
+                       usbclk (48 MHz)
+                              │
+  ┌───────────────────────────┴────────────────────────────┐
+  │                     usb_hid_host                       │
+  │                                                        │
+  │  ┌──────────────┐   32b↔8b    ┌────────────────────┐   │
+  │  │  SERV (W=1)  │◄───────────►│  BRAM (4 / 6 / 8KB)│   │
+  │  │  RV32I CPU   │  1-port RAM │                    │   │
+  │  └──────┬───────┘             └─────────▲──────────┘   │
+  │         │ MMIO (2-bit decode)           │ zero-copy    │
+  │         ├──────────────────────┐        │ byte DMA     │
+  │         ▼                      ▼        ▼              │
+  │  ┌──────────────┐       ┌──────────────────────────┐   │
+  │  │ host_out_regs│       │       usb_sie_phy        │◄──┼──► usb_dp / usb_dm
+  │  │ (kbd/mse/pad │       │(NRZI, bit-stuff, CRC16,  │   │    (3.3V GPIO)
+  │  │  /midi/stat) │       │ SOF/timer, PRE, auto-ACK)│   │
+  │  └──────────────┘       └──────────────────────────┘   │
+  └────────────────────────────────────────────────────────┘
 ```
 
-* **Series Resistors**: Connect a 15K resistors between D- and GND, and another between D+ and GND for impedance matching. See [Gowin USB 1.1 SoftPHY IP](https://www.gowinsemi.com/upload/database_doc/1328/document/6073e6c99b401.pdf).
+1. **SERV bit-serial RISC-V CPU (`third_party/serv/`):** Processes 1 bit per clock (~150–200 LUTs), running a clean, modular C USB host stack (`fw/usb/`) with plenty of headroom for 1 ms USB frame polling. Optional `OPT=bram` enables RV32IC compressed instructions, and `OPT=fast` switches to 4-bit QERV (`CPU_W=4`).
+2. **Unified 8-bit BRAM (`rtl/serv_8bit_bram.v`):** Holds firmware code, stack, and the 68-byte USB packet buffer in a single byte-wide BRAM (4, 6, or 8 KB). SERV's bit-serial bus naturally hides byte-serialization overhead, saving BRAM blocks and eliminating separate TX/RX FIFOs.
+3. **Fused half-duplex SIE + GPIO PHY (`rtl/usb_sie_phy.v`):** Handles the physical interface as well as USB packet and transaction control (called a Serial Interface Engine, or SIE, in USB parlance). Because USB is half-duplex, TX and RX share one shift register, bit timer, and CRC16 unit. Hardware streams bytes via DMA, handles NRZI, bit-stuffing, CRC16, Hub `PRE` preambles, 1 ms SOF/keep-alive generation, and automatic `ACK`.
+4. **Thin output registers (`rtl/host_out_regs.v`):** Firmware writes decoded HID/XInput/MIDI state to memory-mapped registers at `0x2000_0000`, driving clean parallel Verilog ports and single-cycle report strobes for your FPGA logic.
 
-The Icesugar-Pro demo project is similar. Note that D+ is pin `G3` and D- is pin `G4`. See [board pinout](https://github.com/wuxx/icesugar-pro/blob/master/doc/iCESugar-pro-pinmap.png). 
+## Hardware Connection
 
-## The Microcode Processor (UKP)
-* Each instruction has a 4-bit OP code, and 0-3 4-bit operands.
-* 5 registers
-  * PC: program counter
-  * W: 8-bit register that counts the number of times of some operation (e.g. number of bits to receive)
-  * C flag: A 1-bit register that indicates whether or not the device is connected
-  * T counter: 3-bit counter for USB timing
-  * Timer: 14-bit counter making 1ms (12000 clk cycles)
-* Our improved UKP instruction set. The `save` instruction is newly added.
+Connect a USB-A receptacle to two 3.3 V FPGA GPIO pins (with 15 kΩ pull-down resistors on `D+` and `D-` to `GND` for host-side termination, plus 22–33 Ω series resistors if your board does not include them):
 
-| OpCode | Instruction | Effect |
-|--------|-------------|------|
-| 0      | NOP         | No operation |
-| 1      | LDI cc      | Load 8-bit constant into W |
-| 2      | START       | Wait until D- becomes 0 and clear the T counter |
-| 3      | OUT4        | Output 4 bits |
-| 4      | OUT0        | Output 0 on both D+ and D- |
-| 5      | HIZ         | Set both D+ and D- to hi-impedance |
-| 6      | OUTB        | Output a byte (8 bits) |
-| 7      | RET         | Return to the next instruction of last jump |
-| 8      | BZ aa       | Jump if D- is 0 |
-| 9      | BC aa	     | Jump if C flag is 1 |
-| A      | BNAK aa	   | Jump if previous response was NAK/STALL |
-| B      | DJNZ aa	   | Decrement W register, jump if not 0 |
-| C f f  | TOGGLE      | Toggle C flag |
-| C r b  | SAVE r b    | Save receive buffer byte b into output register r  |
-| D      | IN          | Wait until the T counter reaches the sampling timing. If both D+ and D- are 0, proceed to the next instruction. Otherwise, decrement the W register and if it is 0, go to the next instruction. |
-| E      | WAIT	       | Wait for 1ms timing |
-| F      | JMP aa      | Jump to address |
+* `VBUS` → 5 V
+* `GND` → GND
+* `D+` → FPGA `usb_dp` (with 15 kΩ pull-down to GND)
+* `D-` → FPGA `usb_dm` (with 15 kΩ pull-down to GND)
 
-Output Registers: 0 (VID_L), 1 (VID_H), 2 (PID_L), 3 (PID_H), 4 (INTERFACE_CLASS), 5 (INTERFACE_SUBCLASS), 6 (INTERFACE_PROTOCOL)
+For boards with PMOD headers, [usb_host_pmod](https://github.com/nand2mario/usb_host_pmod) provides the USB-A socket and termination resistors directly.
 
-## Interpreting USB HID reports
+## Firmware & Build-Time Customization
 
-All HID events are transmitted in messages, *HID reports* in USB terminology. For our `usb_hid_host` module, the `typ` output indicates the device type, and when it is not zero, a pulse in the `report` output signifies the arrival of a HID report.
+The firmware (`fw/`) is modular C compiled with `riscv-gcc -Os -flto`:
 
-## Keyboard
+* `fw/usb/usb_core.c`: Enumeration (with 2nd root reset, empty-probe tolerance, and timeout retries), control transfers, zero-copy interrupt polling, and disconnect zero-out pulses.
+* `fw/usb/usb_hid.c`: Boot keyboard (6KRO), boot/report-descriptor mouse (+ wheel), runtime HID Report Descriptor parser for generic gamepads, and Switch Pro (`057e:2009`) wake + `0x30` report decoding.
+* `fw/usb/usb_xinput.c`: Wired Xbox 360 / XInput (`FF/5D/01` and `FF/5D/81` clones), LED init, optional `xpad` init read, 20-byte report decoding, and rumble OUT.
+* `fw/usb/usb_hub.c`: 1-level 4-port USB Hub enumeration, port hot-plug polling, and Low-Speed-over-Full-Speed `PRE` transactions.
+* `fw/usb/usb_midi.c`: Opt-in USB-MIDI (`01/03`) 32-bit event packet streaming.
 
-USB keyboards transmits *scancodes* instead of ASCII codes. Therefore the `key1`, `key2`, `key3` and `key4` represents scancodes of the currently pressed keys. The `key_modifiers` output indicates the status of modifier keys like shift, ctrl, etc. If you need to convert the scancodes to ASCII, a simple method is demonstrated in the demo project (which supports up to 2 simultaneously pressed keys and lacks auto-repeat functionality). 
+You do not need a RISC-V toolchain to use the default build — a prebuilt image is checked in at [rtl/usb_hid_host_fw.hex](../rtl/usb_hid_host_fw.hex). To trim unused classes or switch optimization targets, run `make fw` with any combination of `CFG_*` flags and `OPT=lut|bram|fast`; `tools/build_fw.py` automatically selects the smallest BRAM size (4, 6, or 8 KB) and writes `build/usb_hid_host_cfg.vh`.
 
-If you prefer to do the conversion on your own, you can find scancodes in the "keyboard/Keypad Page" sector of the HID Usage Tables. See [scancode](https://gist.github.com/MightyPork/6da26e382a7ad91b5496ee55fdc73db2)
+## Using the Core Outputs
 
-### Mouse
+Every decoded report pulses a 1-clock strobe (`kbd_report`, `mouse_report`, `pad_report`, or `midi_valid`) alongside `dev_idx[1:0]` (slot index `0..3` when using a hub) and `dev_type[2:0]`. On unplug (root or hub port), the core emits a zeroed report strobe so keys and buttons never stick.
 
-Mouse reports consists of button states and delta movements in the X and Y directions (`mouse_dx` and `mouse_dy`). To convert this information into an on-screen mouse position, the demo project provides an example implementation.
+* **Keyboard:** `kbd_modifiers` (modifier bitmask) and `kbd_key1..kbd_key6` (USB HID usage scancodes, up to 6-key rollover).
+* **Mouse:** `mouse_btn[7:0]`, signed 12-bit `mouse_dx` / `mouse_dy`, and signed 8-bit `mouse_wheel`.
+* **Gamepad / XInput / Switch Pro:** Unified `pad_dpad[3:0]` (`{up, down, left, right}`), `pad_btns[11:0]` (`{r3, l3, guide, start, select, rb, lb, y, x, b, a, extra}`), signed 8-bit sticks `pad_lx/ly/rx/ry`, triggers `pad_lt/rt`, and optional XInput rumble input `pad_rumble[15:0]`.
+* **USB-MIDI (`ENABLE_MIDI=1`):** Raw 32-bit USB-MIDI Event Packet on `midi_pkt` with `midi_valid` strobe.
 
-### Gamepad
-
-Gamepads reports are more straightforward, as they represent the status of the buttons directly. Currently, only 10 buttons are exposed, but it should be straightforward to add more if they are present in the HID report.
+For legacy v1 port compatibility (`inout usb_dp/usb_dm`, `typ`, `report`, `game_l..sta`), instantiate [rtl/usb_hid_host_v1.v](../rtl/usb_hid_host_v1.v) with `.MINIMAL(1)` (12 MHz UKP) or `.MINIMAL(0)` (48 MHz default engine).
 
 ## References
 
-* [OSDev Wiki: USB Human Interface Devices](https://wiki.osdev.org/USB_Human_Interface_Devices)
-* [USB Made Simple](https://www.usbmadesimple.co.uk/)
+* [Minimal UKP engine design doc](usb_hid_host_ukp.md)
+* [SERV — Award-winning bit-serial RISC-V CPU](https://github.com/olofk/serv)
 * [USB in a Nutshell](https://www.beyondlogic.org/usbnutshell/usb1.shtml)
+* [OSDev Wiki: USB Human Interface Devices](https://wiki.osdev.org/USB_Human_Interface_Devices)
 * [Understanding HID report descriptors](http://who-t.blogspot.com/2018/12/understanding-hid-report-descriptors.html)
-

@@ -9,5 +9,6 @@ impl/
 *.svf
 *.bin
 *.fs
+*.lst
 __pycache__/
 *.pyc

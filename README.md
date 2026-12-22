@@ -27,6 +27,8 @@ Individual toggles (default `1` unless noted): `CFG_KBD`, `CFG_MOUSE`, `CFG_GAME
 
 For FPGA boards with PMOD ports, [usb_host_pmod](https://github.com/nand2mario/usb_host_pmod) is designed to work with `usb_hid_host`.
 
+Please refer to [doc/usb_hid_host.md](doc/usb_hid_host.md) for a design overview of the core (and [doc/usb_hid_host_ukp.md](doc/usb_hid_host_ukp.md) for the minimal UKP engine).
+
 ## Note for v1 users
 
 The original v1 codebase is preserved on the `v1` branch. The updated `usb_hid_host` port interface uses split `usb_dp_i/o/oe`, per-class report strobes, `dev_idx[1:0]` for hubs, 12-bit mouse, and analog gamepads. Existing v1 projects can use [rtl/usb_hid_host_v1.v](rtl/usb_hid_host_v1.v) as a drop-in wrapper with the exact v1 port list:
