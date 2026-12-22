@@ -2,12 +2,12 @@
 
 nand2mario
 
-`usb_hid_host` is a compact, vendor-independent FPGA core supporting USB keyboards, mice, gamepads, Xbox 360/XInput, Switch Pro, USB hubs, and (optionally) USB-MIDI. It is designed for FPGA retro gaming and computing projects and uses an all-in-one design with **zero vendor-specific primitives**.
+`usb_hid_host` is a compact, vendor-independent FPGA core supporting USB keyboards, mice, gamepads, Xbox 360/XInput, Switch Pro, USB hubs, and (optionally) USB-MIDI, all using **a few hundred LUTs**. It is designed for FPGA retro gaming and computing projects and uses an all-in-one design.
 
-v2 offers two selectable engines behind [rtl/usb_hid_host.v](rtl/usb_hid_host.v):
+Two selectable engines are offered behind [rtl/usb_hid_host.v](rtl/usb_hid_host.v):
 
-* **Default (`MINIMAL=0`, 48 MHz):** USB 2.0 Full-Speed (12 Mbps) & Low-Speed (1.5 Mbps), keyboard, mouse + wheel, generic HID gamepads (runtime HID Report Descriptor parser), Xbox 360 / XInput (with rumble), Switch Pro (`057e:2009`), 1-level 4-port USB hubs, and opt-in USB-MIDI — in **~589–868 LUTs** and **2–5 BRAMs** (powered by a bit-serial [SERV](third_party/serv/) core).
-* **Minimal (`MINIMAL=1`, 12 MHz):** The original v1 UKP engine for USB 1.1 Low-Speed keyboards, mice, and basic gamepads in **~290–345 LUTs** and **1 BRAM** (no RISC-V toolchain needed).
+* **Default (`MINIMAL=0`, 48 MHz):** USB 2.0 Full-Speed (12 Mbps) & Low-Speed (1.5 Mbps), keyboard, mouse + wheel, generic HID gamepads (runtime HID Report Descriptor parser), Xbox 360 / XInput, Switch Pro, USB hubs (4 port max), and opt-in USB-MIDI — in **~589–868 LUTs** and **2–5 BRAMs** (powered by a bit-serial [SERV](third_party/serv/) cpu).
+* **Minimal (`MINIMAL=1`, 12 MHz):** The original v1 UKP engine for USB 1.1 Low-Speed keyboards, mice, and basic gamepads in **~300 LUTs** and **1 BRAM**.
 
 ## Usage
 
@@ -34,12 +34,12 @@ v2 changes the `usb_hid_host` port interface (split `usb_dp_i/o/oe`, per-class r
 * `.MINIMAL(1)` on **12 MHz**: 1:1 original v1 core.
 * `.MINIMAL(0)` on **48 MHz**: upgrades to USB 2.0 FS + HID report descriptor parser + Xbox 360/XInput with no port changes.
 
-## Resource Usage (`ENABLE_UART_DBG=0`)
+## Resource Usage
 
-| Mode | Xilinx 7-series | Gowin GW2A (Gowin EDA / Yosys) | Lattice ECP5 | Altera Cyc4E |
+| Mode | Xilinx 7-series | Gowin GW2A | Lattice ECP5 | Altera Cyc4E |
 |---|---|---|---|---|
-| **`MINIMAL=1`** (12 MHz) | 416 LUT6, 0 BRAM | 290 LUT4+43 ALU / 434 LUT4, 1 BRAM | 325 LUT4, 1 BRAM | 814 LE, 0 BRAM |
-| **`MINIMAL=0`** (Default `OPT=lut`, 8 KB) | 589 LUT6, 2 RAMB36 | 782 LUT4+15 ALU / 798 LUT4, 5 BRAM | 868 LUT4, 5 BRAM | 1,140 LE, 9 M9K |
+| **Minimal** | 416 LUT6, 0 BRAM | 333 LUT4, 1 BRAM | 325 LUT4, 1 BRAM | 814 LE, 0 BRAM |
+| **Full**| 589 LUT6, 2 RAMB36 | 797 LUT4, 5 BRAM | 868 LUT4, 5 BRAM | 1,140 LE, 9 M9K |
 
 ## Sample projects & verification
 
