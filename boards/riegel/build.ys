@@ -1,12 +1,12 @@
 
-verilog_defaults -add -I../common -I../../src
+verilog_defaults -add -I../common -I../../rtl
 
 read_verilog top.v
 read_verilog clock.v
 read_verilog ../common/hid_printer.v
 read_verilog ../common/uart_tx_V2.v
-read_verilog ../../src/usb_hid_host.v
-read_verilog ../../src/usb_hid_host_rom.v
+read_verilog -defer ../../rtl/usb_hid_host_min.v
+read_verilog -defer ../../rtl/usb_hid_host_v1.v
 
 synth_ice40 -top top -json usb_hid_host_demo.json
 

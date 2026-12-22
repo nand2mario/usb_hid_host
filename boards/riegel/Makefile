@@ -2,9 +2,9 @@ TARGET=usb_hid_host_demo
 TOP=usb_hid_host_demo
 
 COM=../common
-SRC=../../src
+RTL=../../rtl
 
-OBJS+=top.v clock.v $(COM)/hid_printer.v $(COM)/uart_tx_V2.v $(SRC)/usb_hid_host.v $(SRC)/usb_hid_host_rom.v
+OBJS+=top.v clock.v $(COM)/hid_printer.v $(COM)/uart_tx_V2.v $(RTL)/usb_hid_host_min.v $(RTL)/usb_hid_host_v1.v $(RTL)/usb_hid_host_min_rom.hex
 
 all: ${TARGET}.bin
 

@@ -30,7 +30,10 @@ wire game_sel, game_sta;
 wire [13:0] dbg_pc;
 wire [3:0] dbg_inst;
 
-usb_hid_host usb (
+usb_hid_host_v1 #(
+    .MINIMAL     (1'b1),
+    .MIN_ROM_HEX ("../../rtl/usb_hid_host_min_rom.hex")
+) usb (
     .usbclk(sys_clk), .usbrst_n(sys_resetn),
     .usb_dm(usbdm), .usb_dp(usbdp),	
     .typ(usb_type), .report(usb_report),

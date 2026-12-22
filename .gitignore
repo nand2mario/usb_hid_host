@@ -1,0 +1,13 @@
+build/
+impl/
+*.vvp
+*.vcd
+*.json
+*.config
+*.asc
+*.bit
+*.svf
+*.bin
+*.fs
+__pycache__/
+*.pyc

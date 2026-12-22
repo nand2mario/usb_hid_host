@@ -36,7 +36,10 @@ clock clock(
     .locked(sys_resetn)
 );
 
-usb_hid_host usb (
+usb_hid_host_v1 #(
+    .MINIMAL     (1'b1),
+    .MIN_ROM_HEX ("../../rtl/usb_hid_host_min_rom.hex")
+) usb (
     .usbclk(clk_usb), .usbrst_n(sys_resetn),
     .usb_dm(usb_fpga_bd_dn), .usb_dp(usb_fpga_bd_dp),
     .typ(usb_type), .report(usb_report),
