@@ -51,36 +51,35 @@ module usb_hid_host_min #(
     wire       save;
     wire [3:0] save_r;
     wire [3:0] save_b;
+    wire       packet_valid;
 
     usb_hid_host_min_ukp #(
         .ROM_HEX (ROM_HEX)
     ) u_ukp (
-        .usbrst_n  (usbrst_n),
-        .usbclk    (usbclk),
-        .usb_dp_i  (usb_dp_i),
-        .usb_dm_i  (usb_dm_i),
-        .usb_dp_o  (usb_dp_o),
-        .usb_dm_o  (usb_dm_o),
-        .usb_oe    (usb_oe),
-        .ukprdy    (data_rdy),
-        .ukpstb    (data_strobe),
-        .ukpdat    (ukpdat),
-        .save      (save),
-        .save_r    (save_r),
-        .save_b    (save_b),
-        .connected (connected),
-        .conerr    (conerr)
+        .usbrst_n     (usbrst_n),
+        .usbclk       (usbclk),
+        .usb_dp_i     (usb_dp_i),
+        .usb_dm_i     (usb_dm_i),
+        .usb_dp_o     (usb_dp_o),
+        .usb_dm_o     (usb_dm_o),
+        .usb_oe       (usb_oe),
+        .ukprdy       (data_rdy),
+        .ukpstb       (data_strobe),
+        .ukpdat       (ukpdat),
+        .save         (save),
+        .save_r       (save_r),
+        .save_b       (save_b),
+        .connected    (connected),
+        .conerr       (conerr),
+        .packet_valid (packet_valid)
     );
 
     reg [3:0] rcvct;
-    reg       data_strobe_r, data_rdy_r;
+    reg       data_strobe_r;
     reg [7:0] dat [0:7];
     assign dbg_hid_report = {dat[7], dat[6], dat[5], dat[4], dat[3], dat[2], dat[1], dat[0]};
 
-    reg valid = 1'b0;
-
     always @(posedge usbclk) begin : process_in_data
-        data_rdy_r    <= data_rdy;
         data_strobe_r <= data_strobe;
         report        <= 1'b0;
         if (report == 1'b1) begin
@@ -89,7 +88,6 @@ module usb_hid_host_min #(
         end
         if (~usbrst_n) begin
             rcvct         <= 4'd0;
-            valid         <= 1'b0;
             key_modifiers <= 8'd0;
             key1          <= 8'd0;
             key2          <= 8'd0;
@@ -113,64 +111,43 @@ module usb_hid_host_min #(
                 rcvct <= 4'd0;
             end else if (data_strobe && ~data_strobe_r) begin
                 dat[rcvct[2:0]] <= ukpdat;
-
-                if (typ == 2'd1) begin          // keyboard
-                    case (rcvct)
-                        4'd0: key_modifiers <= ukpdat;
-                        4'd2: key1          <= ukpdat;
-                        4'd3: key2          <= ukpdat;
-                        4'd4: key3          <= ukpdat;
-                        4'd5: key4          <= ukpdat;
-                        default: ;
-                    endcase
-                end else if (typ == 2'd2) begin // mouse
-                    case (rcvct)
-                        4'd0: mouse_btn <= ukpdat;
-                        4'd1: mouse_dx  <= ukpdat;
-                        4'd2: mouse_dy  <= ukpdat;
-                        default: ;
-                    endcase
-                end else if (typ == 2'd3) begin // gamepad
-                    case (rcvct)
-                        4'd0: begin
-                            if (ukpdat[1:0] != 2'b10) begin
-                                valid <= 1'b1;
-                                {game_l, game_r, game_u, game_d} <= 4'b0000;
-                            end else begin
-                                valid <= 1'b0;
-                            end
-                            if (ukpdat == 8'h00) {game_l, game_r} <= 2'b10;
-                            if (ukpdat == 8'hff) {game_l, game_r} <= 2'b01;
-                        end
-                        4'd1: begin
-                            if (ukpdat == 8'h00) {game_u, game_d} <= 2'b10;
-                            if (ukpdat == 8'hff) {game_u, game_d} <= 2'b01;
-                        end
-                        4'd3: if (valid) begin
-                            if (ukpdat[7:6] == 2'b00) {game_l, game_r} <= 2'b10;
-                            if (ukpdat[7:6] == 2'b11) {game_l, game_r} <= 2'b01;
-                        end
-                        4'd4: if (valid) begin
-                            if (ukpdat[7:6] == 2'b00) {game_u, game_d} <= 2'b10;
-                            if (ukpdat[7:6] == 2'b11) {game_u, game_d} <= 2'b01;
-                        end
-                        4'd5: if (valid) begin
-                            game_x <= ukpdat[4];
-                            game_a <= ukpdat[5];
-                            game_b <= ukpdat[6];
-                            game_y <= ukpdat[7];
-                        end
-                        4'd6: if (valid) begin
-                            game_sel <= ukpdat[4];
-                            game_sta <= ukpdat[5];
-                        end
-                        default: ;
-                    endcase
-                end
                 rcvct <= rcvct + 4'd1;
             end
-            if (~data_rdy && data_rdy_r && typ != 2'd0)
+
+            // Decode and emit report only after CRC16 passes on a connected device
+            if (packet_valid && connected && typ != 2'd0) begin
+                if (typ == 2'd1) begin          // keyboard
+                    key_modifiers <= dat[0];
+                    key1          <= dat[2];
+                    key2          <= dat[3];
+                    key3          <= dat[4];
+                    key4          <= dat[5];
+                end else if (typ == 2'd2) begin // mouse
+                    mouse_btn <= dat[0];
+                    mouse_dx  <= dat[1];
+                    mouse_dy  <= dat[2];
+                end else if (typ == 2'd3) begin // gamepad
+                    if (dat[0][1:0] != 2'b10) begin
+                        game_l <= (dat[0] == 8'h00) || (dat[3][7:6] == 2'b00);
+                        game_r <= (dat[0] == 8'hff) || (dat[3][7:6] == 2'b11);
+                        game_u <= (dat[1] == 8'h00) || (dat[4][7:6] == 2'b00);
+                        game_d <= (dat[1] == 8'hff) || (dat[4][7:6] == 2'b11);
+                        game_x <= dat[5][4];
+                        game_a <= dat[5][5];
+                        game_b <= dat[5][6];
+                        game_y <= dat[5][7];
+                        game_sel <= dat[6][4];
+                        game_sta <= dat[6][5];
+                    end else begin
+                        // DualShock2 adapter auxiliary record (d[0][1:0] == 2'b10)
+                        if (dat[0] == 8'h00) {game_l, game_r} <= 2'b10;
+                        if (dat[0] == 8'hff) {game_l, game_r} <= 2'b01;
+                        if (dat[1] == 8'h00) {game_u, game_d} <= 2'b10;
+                        if (dat[1] == 8'hff) {game_u, game_d} <= 2'b01;
+                    end
+                end
                 report <= 1'b1;
+            end
         end
     end
 
@@ -230,7 +207,8 @@ module usb_hid_host_min_ukp #(
     output reg        save,            // save: regs[save_r] <= dat[save_b]
     output reg  [3:0] save_r, save_b,
     output reg        connected,
-    output wire       conerr
+    output wire       conerr,
+    output reg        packet_valid     // 1-cycle pulse after valid DATA packet (CRC16 OK)
 );
 
     localparam [3:0]
@@ -249,7 +227,9 @@ module usb_hid_host_min_ukp #(
     wire [3:0] inst;
     reg  [3:0] insth;
     wire       sample;
-    reg        dpi, dmi;
+    reg  [1:0] dp_sync, dm_sync;
+    wire       dpi = dp_sync[1];
+    wire       dmi = dm_sync[1];
     reg        ukprdyd;
     reg        nakd;
     reg        inst_ready = 1'b0, up = 1'b0, um = 1'b0, cond = 1'b0, nak = 1'b0, dmis = 1'b0;
@@ -269,6 +249,9 @@ module usb_hid_host_min_ukp #(
     reg  [2:0] nrztxct, nrzrxct;
     reg        dmid;
     reg  [23:0] conct;
+    reg  [15:0] crc16_rx = 16'hFFFF;
+    wire        decoded_bit = dmis ~^ dmi;
+    wire        crc16_fb    = crc16_rx[0] ^ decoded_bit;
 
 `ifdef SIM_FAST
     wire interval_cy = (interval == 14'd80);
@@ -306,16 +289,21 @@ module usb_hid_host_min_ukp #(
             state      <= S_OPCODE;
             timing     <= 3'd0;
             mbit       <= 2'd0;
-            bitadr     <= 7'd0;
-            nak        <= 1'b1;
-            ug         <= 1'b0;
-            ukprdy     <= 1'b0;
-            save       <= 1'b0;
-            conct      <= 24'd0;
+            bitadr       <= 7'd0;
+            nak          <= 1'b1;
+            ug           <= 1'b0;
+            ukprdy       <= 1'b0;
+            save         <= 1'b0;
+            conct        <= 24'd0;
+            dp_sync      <= 2'b00;
+            dm_sync      <= 2'b00;
+            crc16_rx     <= 16'hFFFF;
+            packet_valid <= 1'b0;
         end else begin
-            dpi  <= usb_dp_i;
-            dmi  <= usb_dm_i;
-            save <= 1'b0;
+            dp_sync      <= {dp_sync[0], usb_dp_i};
+            dm_sync      <= {dm_sync[0], usb_dm_i};
+            save         <= 1'b0;
+            packet_valid <= 1'b0;
             if (inst_ready) begin
                 case (state)
                     S_OPCODE: begin
@@ -400,30 +388,43 @@ module usb_hid_host_min_ukp #(
             // start instruction
             dmid <= dmi;
             if (inst_ready & (state == S_OPCODE) & (inst == 4'b0010)) begin
-                bitadr <= 7'd0;
-                nak    <= 1'b1;
-                nrzrxct <= 3'd0;
+                bitadr   <= 7'd0;
+                nak      <= 1'b1;
+                nrzrxct  <= 3'd0;
+                crc16_rx <= 16'hFFFF;
             end else if (ug == 1'b0 && dmi != dmid) begin
                 timing <= 3'd1;
             end else begin
                 timing <= timing + 3'd1;
             end
 
-            // IN instruction
+            // IN instruction: decode NRZI, unstuff zeros, validate CRC16 on SE0
             if (sample) begin
-                if (bitadr == 7'd8) nak <= dmi;
-                if (nrzrxct != 3'd6) begin
-                    data[6:0] <= data[7:1];
-                    data[7]   <= dmis ~^ dmi;
-                    bitadr    <= bitadr + 7'd1;
-                    nrzon     <= 1'b0;
+                if (~dmi && ~dpi) begin
+                    ukprdy <= 1'b0;
+                    if (bitadr > 7'd16) begin
+                        if (bitadr >= 7'd32 && crc16_rx == 16'hB001 && !nak) begin
+                            packet_valid <= 1'b1;
+                        end else begin
+                            nak <= 1'b1; // withhold ACK so device retransmits
+                        end
+                    end
                 end else begin
-                    nrzon <= 1'b1;
+                    if (bitadr == 7'd8) nak <= dmi;
+                    if (nrzrxct != 3'd6) begin
+                        data[6:0] <= data[7:1];
+                        data[7]   <= decoded_bit;
+                        bitadr    <= bitadr + 7'd1;
+                        nrzon     <= 1'b0;
+                        if (bitadr >= 7'd16 && bitadr < 7'd96)
+                            crc16_rx <= {1'b0, crc16_rx[15:1]} ^ (crc16_fb ? 16'hA001 : 16'h0000);
+                    end else begin
+                        nrzon <= 1'b1;
+                    end
+                    dmis <= dmi;
+                    if (decoded_bit) nrzrxct <= nrzrxct + 3'd1;
+                    else             nrzrxct <= 3'd0;
                 end
-                dmis <= dmi;
-                if (dmis ~^ dmi) nrzrxct <= nrzrxct + 3'd1;
-                else             nrzrxct <= 3'd0;
-                if (~dmi && ~dpi) ukprdy <= 1'b0;
             end
             if (ug == 1'b0) begin
                 if (bitadr == 7'd24) ukprdy <= 1'b1;

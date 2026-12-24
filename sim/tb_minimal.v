@@ -122,30 +122,37 @@ module tb_minimal;
     );
 
     // Shared helper module: Behavioral LS Boot Keyboard responder
-    // u_dev1: Boot device (NAKs 1st SET_PROTOCOL status IN, then ACKs)
+    // u_dev1: Boot device (NAKs 1st SET_PROTOCOL status IN, injects 1 bad-CRC EP1 report -> verifies no ACK & no corrupted report)
     // u_dev2: Non-boot device (STALLs SET_PROTOCOL status IN — must NOT hang!)
-    wire dev1_sp_seen, dev2_sp_stalled;
-    ls_kbd_dev #(.STALL_SET_PROTO(1'b0)) u_dev1 (
+    wire dev1_sp_seen, dev1_bad_crc_rejected, dev2_sp_stalled;
+    ls_kbd_dev #(.STALL_SET_PROTO(1'b0), .INJECT_BAD_CRC(1'b1)) u_dev1 (
         .clk48(clk48), .rst_n(rst_n),
         .bus_dp(bus_dp), .bus_dm(bus_dm),
         .dev_dp_o(d_dp_o), .dev_dm_o(d_dm_o), .dev_oe(d_oe),
-        .set_proto_seen(dev1_sp_seen), .set_proto_stalled()
+        .set_proto_seen(dev1_sp_seen), .set_proto_stalled(),
+        .bad_crc_rejected(dev1_bad_crc_rejected)
     );
 
-    ls_kbd_dev #(.STALL_SET_PROTO(1'b1)) u_dev2 (
+    ls_kbd_dev #(.STALL_SET_PROTO(1'b1), .INJECT_BAD_CRC(1'b0)) u_dev2 (
         .clk48(clk48), .rst_n(rst_n),
         .bus_dp(v1_bus_dp), .bus_dm(v1_bus_dm),
         .dev_dp_o(d2_dp_o), .dev_dm_o(d2_dm_o), .dev_oe(d2_oe),
-        .set_proto_seen(), .set_proto_stalled(dev2_sp_stalled)
+        .set_proto_seen(), .set_proto_stalled(dev2_sp_stalled),
+        .bad_crc_rejected()
     );
 
     integer cyc;
     reg v2_ok = 1'b0;
     reg v1_ok = 1'b0;
+    reg bad_report_seen = 1'b0;
 
     always @(posedge clk12) begin
-        if (kbd_report && dev_type == 3'd1 && kbd_modifiers == 8'h02 && kbd_key1 == 8'h04)
-            v2_ok <= 1'b1;
+        if (kbd_report) begin
+            if (kbd_modifiers == 8'h02 && kbd_key1 == 8'h04 && dev_type == 3'd1)
+                v2_ok <= 1'b1;
+            else
+                bad_report_seen <= 1'b1; // corrupted or spurious report!
+        end
         if (v1_report && v1_typ == 2'd1 && v1_kmod == 8'h02 && v1_k1 == 8'h04)
             v1_ok <= 1'b1;
     end
@@ -157,15 +164,20 @@ module tb_minimal;
 
         for (cyc = 0; cyc < 150000; cyc = cyc + 1) begin
             @(posedge clk12);
-            if (v2_ok && v1_ok && dev1_sp_seen && dev2_sp_stalled) begin
-                $display("PASS [MINIMAL=1 UKP 12MHz]: usb_hid_host(v2+SetProto)=OK usb_hid_host_v1(SetProtoSTALL)=OK mod=%02x key1=%02x (12MHz cyc=%0d)",
+            if (bad_report_seen) begin
+                $display("FAIL [MINIMAL=1]: spurious or bad-CRC kbd_report! mod=%02x k1=%02x conn=%b",
+                         kbd_modifiers, kbd_key1, dev_connected);
+                $fatal(1);
+            end
+            if (v2_ok && v1_ok && dev1_sp_seen && dev1_bad_crc_rejected && dev2_sp_stalled) begin
+                $display("PASS [MINIMAL=1 UKP 12MHz]: usb_hid_host(SetProto+CRC16)=OK usb_hid_host_v1(SetProtoSTALL)=OK mod=%02x key1=%02x (12MHz cyc=%0d)",
                          kbd_modifiers, kbd_key1, cyc);
                 $finish;
             end
         end
 
-        $display("FAIL [MINIMAL=1]: timeout v2_ok=%b(sp=%b conn=%b typ=%0d mod=%02x k1=%02x pc=%h st=%0d) v1_ok=%b(stall=%b typ=%0d mod=%02x k1=%02x pc=%h)",
-                 v2_ok, dev1_sp_seen, dev_connected, dev_type, kbd_modifiers, kbd_key1,
+        $display("FAIL [MINIMAL=1]: timeout v2_ok=%b(sp=%b crc=%b conn=%b typ=%0d mod=%02x k1=%02x pc=%h st=%0d) v1_ok=%b(stall=%b typ=%0d mod=%02x k1=%02x pc=%h)",
+                 v2_ok, dev1_sp_seen, dev1_bad_crc_rejected, dev_connected, dev_type, kbd_modifiers, kbd_key1,
                  u_dut_v2.gen_minimal.u_min.u_ukp.pc, u_dut_v2.gen_minimal.u_min.u_ukp.state,
                  v1_ok, dev2_sp_stalled, v1_typ, v1_kmod, v1_k1,
                  u_dut_v1.gen_v1_min.u_min.u_ukp.pc);
@@ -175,7 +187,8 @@ endmodule
 
 // Simple Low-Speed Boot Keyboard behavioral responder for UKP enumeration + interrupt IN
 module ls_kbd_dev #(
-    parameter [0:0] STALL_SET_PROTO = 1'b0
+    parameter [0:0] STALL_SET_PROTO = 1'b0,
+    parameter [0:0] INJECT_BAD_CRC  = 1'b0
 ) (
     input  wire clk48,
     input  wire rst_n,
@@ -185,7 +198,8 @@ module ls_kbd_dev #(
     output wire dev_dm_o,
     output wire dev_oe,
     output reg  set_proto_seen    = 1'b0,
-    output reg  set_proto_stalled = 1'b0
+    output reg  set_proto_stalled = 1'b0,
+    output reg  bad_crc_rejected  = 1'b0
 );
     reg        tx_start = 1'b0, tx_valid = 1'b0;
     reg  [7:0] tx_data  = 8'd0;
@@ -234,6 +248,8 @@ module ls_kbd_dev #(
     reg       ep1_tog  = 1'b0;
     integer   ep0_off  = 0;
     integer   sp_naks  = 0;
+    reg       bad_crc_sent = 1'b0;
+    reg       expect_no_ack = 1'b0;
 
     // 18B Device Descriptor + 18B Config/Interface Descriptor (Class=3, Sub=1, Proto=1)
     reg [7:0] dev_desc [0:17];
@@ -322,12 +338,33 @@ module ls_kbd_dev #(
                                     prep_data(8'h4B, 0);
                                 end
                             end else begin
-                                // EP1 IN Boot Keyboard report: LShift (0x02) + 'a' (0x04)
-                                tx_buf[1] = 8'h02; tx_buf[2] = 8'h00; tx_buf[3] = 8'h04; tx_buf[4] = 8'h00;
-                                tx_buf[5] = 8'h00; tx_buf[6] = 8'h00; tx_buf[7] = 8'h00; tx_buf[8] = 8'h00;
-                                prep_data(ep1_tog ? 8'h4B : 8'hC3, 8);
-                                ep1_tog = ~ep1_tog;
+                                if (INJECT_BAD_CRC && !bad_crc_sent) begin
+                                    // Corrupt 1st EP1 report (garbage payload + flipped CRC16): host must reject & NOT ACK!
+                                    bad_crc_sent  = 1'b1;
+                                    expect_no_ack = 1'b1;
+                                    tx_buf[1] = 8'hFF; tx_buf[2] = 8'h00; tx_buf[3] = 8'h55; tx_buf[4] = 8'h00;
+                                    tx_buf[5] = 8'h00; tx_buf[6] = 8'h00; tx_buf[7] = 8'h00; tx_buf[8] = 8'h00;
+                                    prep_data(ep1_tog ? 8'h4B : 8'hC3, 8);
+                                    tx_buf[9] = tx_buf[9] ^ 8'h01; // corrupt CRC16!
+                                end else begin
+                                    if (expect_no_ack) begin
+                                        // Host retried IN without sending ACK for the bad-CRC packet!
+                                        bad_crc_rejected <= 1'b1;
+                                        expect_no_ack     = 1'b0;
+                                    end
+                                    // EP1 IN Boot Keyboard report: LShift (0x02) + 'a' (0x04)
+                                    tx_buf[1] = 8'h02; tx_buf[2] = 8'h00; tx_buf[3] = 8'h04; tx_buf[4] = 8'h00;
+                                    tx_buf[5] = 8'h00; tx_buf[6] = 8'h00; tx_buf[7] = 8'h00; tx_buf[8] = 8'h00;
+                                    prep_data(ep1_tog ? 8'h4B : 8'hC3, 8);
+                                    ep1_tog = ~ep1_tog;
+                                end
                             end
+                        end
+                    end
+                    8'hD2: begin
+                        if (expect_no_ack) begin
+                            $display("FAIL [MINIMAL=1]: host sent ACK for a bad-CRC packet!");
+                            $fatal(1);
                         end
                     end
                     8'hC3, 8'h4B: begin
