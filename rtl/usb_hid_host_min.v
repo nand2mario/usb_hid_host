@@ -209,7 +209,7 @@ module usb_hid_host_min_rom #(
     input  wire [13:0] adr,
     output reg  [3:0]  data
 );
-    reg [3:0] mem [0:535];
+    reg [3:0] mem [0:699];
     initial $readmemh(ROM_HEX, mem);
     always @(posedge clk) data <= mem[adr[9:0]];
 endmodule

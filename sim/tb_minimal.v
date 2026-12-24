@@ -122,16 +122,21 @@ module tb_minimal;
     );
 
     // Shared helper module: Behavioral LS Boot Keyboard responder
-    ls_kbd_dev u_dev1 (
+    // u_dev1: Boot device (NAKs 1st SET_PROTOCOL status IN, then ACKs)
+    // u_dev2: Non-boot device (STALLs SET_PROTOCOL status IN — must NOT hang!)
+    wire dev1_sp_seen, dev2_sp_stalled;
+    ls_kbd_dev #(.STALL_SET_PROTO(1'b0)) u_dev1 (
         .clk48(clk48), .rst_n(rst_n),
         .bus_dp(bus_dp), .bus_dm(bus_dm),
-        .dev_dp_o(d_dp_o), .dev_dm_o(d_dm_o), .dev_oe(d_oe)
+        .dev_dp_o(d_dp_o), .dev_dm_o(d_dm_o), .dev_oe(d_oe),
+        .set_proto_seen(dev1_sp_seen), .set_proto_stalled()
     );
 
-    ls_kbd_dev u_dev2 (
+    ls_kbd_dev #(.STALL_SET_PROTO(1'b1)) u_dev2 (
         .clk48(clk48), .rst_n(rst_n),
         .bus_dp(v1_bus_dp), .bus_dm(v1_bus_dm),
-        .dev_dp_o(d2_dp_o), .dev_dm_o(d2_dm_o), .dev_oe(d2_oe)
+        .dev_dp_o(d2_dp_o), .dev_dm_o(d2_dm_o), .dev_oe(d2_oe),
+        .set_proto_seen(), .set_proto_stalled(dev2_sp_stalled)
     );
 
     integer cyc;
@@ -152,30 +157,35 @@ module tb_minimal;
 
         for (cyc = 0; cyc < 150000; cyc = cyc + 1) begin
             @(posedge clk12);
-            if (v2_ok && v1_ok) begin
-                $display("PASS [MINIMAL=1 UKP 12MHz]: usb_hid_host(v2)=OK usb_hid_host_v1=OK mod=%02x key1=%02x (12MHz cyc=%0d)",
+            if (v2_ok && v1_ok && dev1_sp_seen && dev2_sp_stalled) begin
+                $display("PASS [MINIMAL=1 UKP 12MHz]: usb_hid_host(v2+SetProto)=OK usb_hid_host_v1(SetProtoSTALL)=OK mod=%02x key1=%02x (12MHz cyc=%0d)",
                          kbd_modifiers, kbd_key1, cyc);
                 $finish;
             end
         end
 
-        $display("FAIL [MINIMAL=1]: timeout v2_ok=%b(conn=%b typ=%0d mod=%02x k1=%02x pc=%h st=%0d) v1_ok=%b(typ=%0d mod=%02x k1=%02x)",
-                 v2_ok, dev_connected, dev_type, kbd_modifiers, kbd_key1,
+        $display("FAIL [MINIMAL=1]: timeout v2_ok=%b(sp=%b conn=%b typ=%0d mod=%02x k1=%02x pc=%h st=%0d) v1_ok=%b(stall=%b typ=%0d mod=%02x k1=%02x pc=%h)",
+                 v2_ok, dev1_sp_seen, dev_connected, dev_type, kbd_modifiers, kbd_key1,
                  u_dut_v2.gen_minimal.u_min.u_ukp.pc, u_dut_v2.gen_minimal.u_min.u_ukp.state,
-                 v1_ok, v1_typ, v1_kmod, v1_k1);
+                 v1_ok, dev2_sp_stalled, v1_typ, v1_kmod, v1_k1,
+                 u_dut_v1.gen_v1_min.u_min.u_ukp.pc);
         $fatal(1);
     end
 endmodule
 
 // Simple Low-Speed Boot Keyboard behavioral responder for UKP enumeration + interrupt IN
-module ls_kbd_dev (
+module ls_kbd_dev #(
+    parameter [0:0] STALL_SET_PROTO = 1'b0
+) (
     input  wire clk48,
     input  wire rst_n,
     input  wire bus_dp,
     input  wire bus_dm,
     output wire dev_dp_o,
     output wire dev_dm_o,
-    output wire dev_oe
+    output wire dev_oe,
+    output reg  set_proto_seen    = 1'b0,
+    output reg  set_proto_stalled = 1'b0
 );
     reg        tx_start = 1'b0, tx_valid = 1'b0;
     reg  [7:0] tx_data  = 8'd0;
@@ -217,11 +227,13 @@ module ls_kbd_dev (
 
     reg [7:0] last_tok = 8'd0;
     reg [3:0] last_ep  = 4'd0;
+    reg [7:0] req_bmReq = 8'd0;
     reg [7:0] req_bReq = 8'd0;
     reg [7:0] req_desc = 8'd0;
     reg       ep0_tog  = 1'b1;
     reg       ep1_tog  = 1'b0;
     integer   ep0_off  = 0;
+    integer   sp_naks  = 0;
 
     // 18B Device Descriptor + 18B Config/Interface Descriptor (Class=3, Sub=1, Proto=1)
     reg [7:0] dev_desc [0:17];
@@ -291,6 +303,21 @@ module ls_kbd_dev (
                                     prep_data(ep0_tog ? 8'h4B : 8'hC3, n);
                                     ep0_off = ep0_off + n;
                                     ep0_tog = ~ep0_tog;
+                                end else if (req_bmReq == 8'h21 && req_bReq == 8'h0B) begin
+                                    // HID SET_PROTOCOL(0) status stage
+                                    if (STALL_SET_PROTO) begin
+                                        set_proto_stalled <= 1'b1;
+                                        tx_buf[0] = 8'h1E; // STALL!
+                                        pend_len  = 1;
+                                        pend_tx   = 1'b1;
+                                    end else if (sp_naks == 0) begin
+                                        sp_naks   = 1;
+                                        tx_buf[0] = 8'h5A; // NAK 1st attempt to test retry
+                                        pend_len  = 1;
+                                        pend_tx   = 1'b1;
+                                    end else begin
+                                        prep_data(8'h4B, 0); // DATA1 ZLP status OK
+                                    end
                                 end else begin
                                     prep_data(8'h4B, 0);
                                 end
@@ -304,11 +331,17 @@ module ls_kbd_dev (
                         end
                     end
                     8'hC3, 8'h4B: begin
-                        if (last_tok == 8'h2D && rx_len >= 9) begin
-                            req_bReq = rx_buf[2];
-                            req_desc = rx_buf[4];
-                            ep0_off  = 0;
-                            ep0_tog  = 1'b1;
+                        if (last_tok == 8'h2D && rx_len >= 11) begin
+                            req_bmReq = rx_buf[1];
+                            req_bReq  = rx_buf[2];
+                            req_desc  = rx_buf[4];
+                            ep0_off   = 0;
+                            ep0_tog   = 1'b1;
+                            if (rx_buf[1] == 8'h21 && rx_buf[2] == 8'h0B &&
+                                rx_buf[3] == 8'h00 && rx_buf[4] == 8'h00 &&
+                                rx_buf[5] == 8'h00 && rx_buf[6] == 8'h00 &&
+                                rx_buf[9] == 8'hC6 && rx_buf[10] == 8'hE0)
+                                set_proto_seen <= 1'b1;
                         end
                         tx_buf[0] = 8'hD2; // ACK
                         pend_len  = 1;

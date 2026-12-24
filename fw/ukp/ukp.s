@@ -132,6 +132,52 @@ in10lp:
 ; ---- send ACK
 	jmp sendack
 	hiz
+
+; ---- HID Set_Protocol(0): request BOOT protocol on interface 0
+; Bounded to 4 status retries (1 ms apart w/ LS keepalive) so devices
+; that NAK briefly succeed, while non-boot devices (e.g. gamepads) that
+; STALL Set_Protocol(0) do not hang forever (bnak triggers on NAK & STALL).
+	out4 0x03
+	hiz
+	wait
+	jmp  setprotocol
+	hiz
+	jmp  rcvdt
+	jmp  in10
+	hiz
+	jmp  rcvdt
+	bnak sp_try2
+	jmp  sp_ack
+sp_try2:
+	out4 0x03
+	hiz
+	wait
+	jmp  in10
+	hiz
+	jmp  rcvdt
+	bnak sp_try3
+	jmp  sp_ack
+sp_try3:
+	out4 0x03
+	hiz
+	wait
+	jmp  in10
+	hiz
+	jmp  rcvdt
+	bnak sp_try4
+	jmp  sp_ack
+sp_try4:
+	out4 0x03
+	hiz
+	wait
+	jmp  in10
+	hiz
+	jmp  rcvdt
+	bnak sp_done
+sp_ack:
+	jmp  sendack
+	hiz
+sp_done:
 	toggle
 	jmp  cstart
 
@@ -276,6 +322,28 @@ setconfig1:			; set active configuration of device 1 to 1 (default config)
 	outb 0x00
 	outb 0x27
 	outb 0x25
+	out4 0x03
+	ret
+
+setprotocol:		; HID Set_Protocol(0) -- boot -- on interface 0
+	outb 0x80
+	outb 0x2d
+	outb 0x01		; ADDR:ENDP = 1:0
+	outb 0xe8		; + CRC5
+	out4 0x03
+
+	outb 0x80
+	outb 0xc3		; PID=DATA0
+	outb 0x21		; bmRequestType: host->device, class, interface
+	outb 0x0b		; bRequest = SET_PROTOCOL
+	outb 0x00		; wValue = 0: boot protocol
+	outb 0x00
+	outb 0x00		; wIndex = interface 0
+	outb 0x00
+	outb 0x00		; wLength = 0
+	outb 0x00
+	outb 0xc6		; CRC16
+	outb 0xe0
 	out4 0x03
 	ret
 
