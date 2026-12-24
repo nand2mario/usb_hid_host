@@ -44,105 +44,75 @@ wire save;			    // save dat[b] to output register r
 wire [3:0] save_r;      // which register to save to
 wire [3:0] save_b;      // dat[b]
 wire connected;
+wire packet_valid;
 
 ukp ukp(
     .usbrst_n(usbrst_n), .usbclk(usbclk),
     .usb_dp(usb_dp), .usb_dm(usb_dm), .usb_oe(),
     .ukprdy(data_rdy), .ukpstb(data_strobe), .ukpdat(ukpdat), .save(save), .save_r(save_r), .save_b(save_b),
-    .connected(connected), .conerr(conerr));
+    .connected(connected), .conerr(conerr), .packet_valid(packet_valid));
 
 reg  [3:0] rcvct;		// counter for recv data
-reg  data_strobe_r, data_rdy_r;	// delayed data_strobe and data_rdy
+reg  data_strobe_r;		// delayed data_strobe
 reg  [7:0] dat[8];		// data in last response
 assign dbg_hid_report = {dat[7], dat[6], dat[5], dat[4], dat[3], dat[2], dat[1], dat[0]};
 // assign dbg_regs = regs;
 
-// Gamepad types, see response_recognition below
-// localparam D_GENERIC = 0;
-// localparam D_GAMEPAD = 1;			
-// localparam D_DS2_ADAPTER = 2;
-// reg [3:0] dev = D_GENERIC;			// device type recognized through VID/PID
-// assign dbg_dev = dev;
-
-reg valid = 0;		    // whether current gamepad report is valid
-
 always @(posedge usbclk) begin : process_in_data
-    data_rdy_r <= data_rdy; data_strobe_r <= data_strobe;
+    data_strobe_r <= data_strobe;
     report <= 0;                    // ensure pulse
     if (report == 1) begin
         // clear mouse movement for later
         mouse_dx <= 0; mouse_dy <= 0;
     end
-    if(~data_rdy) rcvct <= 0;
-    else begin
-        if(data_strobe && ~data_strobe_r) begin  // rising edge of ukp data strobe
-            dat[rcvct] <= ukpdat;
-
-            if (typ == 1) begin     // keyboard
-                case (rcvct)
-                0: key_modifiers <= ukpdat;
-                2: key1 <= ukpdat;
-                3: key2 <= ukpdat;
-                4: key3 <= ukpdat;
-                5: key4 <= ukpdat;
-                endcase
-            end else if (typ == 2) begin    // mouse
-                case (rcvct)
-                0: mouse_btn <= ukpdat;
-                1: mouse_dx <= ukpdat;
-                2: mouse_dy <= ukpdat;
-                endcase
-            end else if (typ == 3) begin    // gamepad
-                // A typical report layout:
-                // - d[3] is X axis (0: left, 255: right)
-                // - d[4] is Y axis
-                // - d[5][7:4] is buttons YBAX
-                // - d[6][5:4] is buttons START,SELECT
-                // Variations:
-                // - Some gamepads uses d[0] and d[1] for X and Y axis.
-                // - Some transmits a different set when d[0][1:0] is 2 (a dualshock adapater)
-                case (rcvct)
-                0: begin
-                    if (ukpdat[1:0] != 2'b10) begin
-                        // for DualShock2 adapter, 2'b10 marks an irrelevant record
-                        valid <= 1;
-                        game_l <= 0; game_r <= 0; game_u <= 0; game_d <= 0;
-                    end else
-                        valid <= 0;
-                    if (ukpdat==8'h00) {game_l, game_r} <= 2'b10;
-                    if (ukpdat==8'hff) {game_l, game_r} <= 2'b01;
-                end
-                1: begin
-                    if (ukpdat==8'h00) {game_u, game_d} <= 2'b10;
-                    if (ukpdat==8'hff) {game_u, game_d} <= 2'b01;
-                end
-                3: if (valid) begin 
-                    if (ukpdat[7:6]==2'b00) {game_l, game_r} <= 2'b10;
-                    if (ukpdat[7:6]==2'b11) {game_l, game_r} <= 2'b01;
-                end
-                4: if (valid) begin 
-                    if (ukpdat[7:6]==2'b00) {game_u, game_d} <= 2'b10;
-                    if (ukpdat[7:6]==2'b11) {game_u, game_d} <= 2'b01;
-                end
-                5: if (valid) begin
-                    game_x <= ukpdat[4];
-                    game_a <= ukpdat[5];
-                    game_b <= ukpdat[6];
-                    game_y <= ukpdat[7];
-                end
-                6: if (valid) begin
-                    game_sel <= ukpdat[4];
-                    game_sta <= ukpdat[5];
-                end
-                endcase
-                // TODO: add any special handling if needed 
-                // (using the detected controller type in 'dev')                
-            end
-            rcvct <= rcvct + 1;
-        end
+    if (~data_rdy) begin
+        rcvct <= 0;
+    end else if (data_strobe && ~data_strobe_r) begin  // rising edge of ukp data strobe
+        dat[rcvct[2:0]] <= ukpdat;
+        rcvct <= rcvct + 1;
     end
-    if(~data_rdy && data_rdy_r && typ != 0)    // falling edge of ukp data ready
+
+    // Decode and emit report only after CRC16 passes on a connected device
+    if (packet_valid && connected && typ != 0) begin
+        if (typ == 1) begin         // keyboard
+            key_modifiers <= dat[0];
+            key1 <= dat[2];
+            key2 <= dat[3];
+            key3 <= dat[4];
+            key4 <= dat[5];
+        end else if (typ == 2) begin    // mouse
+            mouse_btn <= dat[0];
+            mouse_dx <= dat[1];
+            mouse_dy <= dat[2];
+        end else if (typ == 3) begin    // gamepad
+            // A typical report layout:
+            // - d[3] is X axis (0: left, 255: right)
+            // - d[4] is Y axis
+            // - d[5][7:4] is buttons YBAX
+            // - d[6][5:4] is buttons START,SELECT
+            // Variations:
+            // - Some gamepads uses d[0] and d[1] for X and Y axis.
+            // - Some transmits a different set when d[0][1:0] is 2 (a dualshock adapter)
+            if (dat[0][1:0] != 2'b10) begin
+                game_l <= (dat[0] == 8'h00) || (dat[3][7:6] == 2'b00);
+                game_r <= (dat[0] == 8'hff) || (dat[3][7:6] == 2'b11);
+                game_u <= (dat[1] == 8'h00) || (dat[4][7:6] == 2'b00);
+                game_d <= (dat[1] == 8'hff) || (dat[4][7:6] == 2'b11);
+                game_x <= dat[5][4];
+                game_a <= dat[5][5];
+                game_b <= dat[5][6];
+                game_y <= dat[5][7];
+                game_sel <= dat[6][4];
+                game_sta <= dat[6][5];
+            end else begin
+                if (dat[0] == 8'h00) {game_l, game_r} <= 2'b10;
+                if (dat[0] == 8'hff) {game_l, game_r} <= 2'b01;
+                if (dat[1] == 8'h00) {game_u, game_d} <= 2'b10;
+                if (dat[1] == 8'hff) {game_u, game_d} <= 2'b01;
+            end
+        end
         report <= 1;
+    end
 end
 
 reg save_delayed;
@@ -178,7 +148,8 @@ module ukp(
     output reg save,			// save: regs[save_r] <= dat[save_b]
     output reg [3:0] save_r, save_b,
     output reg connected,
-    output conerr
+    output conerr,
+    output reg packet_valid		// 1-cycle pulse after valid DATA packet (CRC16 OK)
 );
 
     parameter S_OPCODE = 0;
@@ -226,6 +197,12 @@ module ukp(
     wire record;
     reg  dmid;
     reg [23:0] conct;
+    reg [15:0] crc16_rx = 16'hffff;
+    reg [1:0]  dp_sync = 2'b00, dm_sync = 2'b00;
+    wire       dpi = dp_sync[1];
+    wire       dmi = dm_sync[1];
+    wire       decoded_bit = dmis ~^ dmi;
+    wire       crc16_fb = crc16_rx[0] ^ decoded_bit;
     assign conerr = conct[23] || ~usbrst_n;
 
     usb_hid_host_rom ukprom(.clk(usbclk), .adr(pc), .data(inst));
@@ -234,9 +211,12 @@ module ukp(
         if(~usbrst_n) begin 
             pc <= 0; connected <= 0; cond <= 0; inst_ready <= 0; state <= S_OPCODE; timing <= 0; 
             mbit <= 0; bitadr <= 0; nak <= 1; ug <= 0;
+            dp_sync <= 2'b00; dm_sync <= 2'b00; crc16_rx <= 16'hffff; packet_valid <= 0;
         end else begin
-            dpi <= usb_dp; dmi <= usb_dm;
+            dp_sync <= {dp_sync[0], usb_dp};
+            dm_sync <= {dm_sync[0], usb_dm};
             save <= 0;		// ensure pulse
+            packet_valid <= 0;
             if (inst_ready) begin
                 // Instruction decoding
                 case(state)
@@ -320,22 +300,33 @@ module ukp(
             // start instruction
             dmid <= dmi;
             if (inst_ready & state == S_OPCODE & inst == 4'b0010) begin // op=start 
-                bitadr <= 0; nak <= 1; nrzrxct <= 0;
+                bitadr <= 0; nak <= 1; nrzrxct <= 0; crc16_rx <= 16'hffff;
             end else 
                 if(ug==0 && dmi!=dmid) timing <= 1;
                 else                   timing <= timing + 1;
-            // IN instruction
+            // IN instruction: decode NRZI, unstuff zeros, validate CRC16 on SE0
             if (sample) begin
-                if (bitadr == 8) nak <= dmi;
-                if(nrzrxct!=6) begin
-                    data[6:0] <= data[7:1]; 
-                    data[7] <= dmis ~^ dmi;		    // ~^/^~ is XNOR, testing bit equality
-                    bitadr <= bitadr + 1; nrzon <= 0;
-                end else nrzon <= 1;
-                dmis <= dmi;
-                if(dmis ~^ dmi) nrzrxct <= nrzrxct + 1;
-                else           nrzrxct <= 0;
-                if (~dmi && ~dpi) ukprdy <= 0;      // SE0: packet is finished. Mouses send length 4 reports.
+                if (~dmi && ~dpi) begin
+                    ukprdy <= 0;      // SE0: packet is finished. Mouses send length 4 reports.
+                    if (bitadr > 7'd16) begin
+                        if (bitadr >= 7'd32 && crc16_rx == 16'hb001 && !nak)
+                            packet_valid <= 1;
+                        else
+                            nak <= 1; // withhold ACK so device retransmits
+                    end
+                end else begin
+                    if (bitadr == 8) nak <= dmi;
+                    if(nrzrxct!=6) begin
+                        data[6:0] <= data[7:1]; 
+                        data[7] <= decoded_bit;
+                        bitadr <= bitadr + 1; nrzon <= 0;
+                        if (bitadr >= 7'd16 && bitadr < 7'd96)
+                            crc16_rx <= {1'b0, crc16_rx[15:1]} ^ (crc16_fb ? 16'ha001 : 16'h0000);
+                    end else nrzon <= 1;
+                    dmis <= dmi;
+                    if(decoded_bit) nrzrxct <= nrzrxct + 1;
+                    else            nrzrxct <= 0;
+                end
             end
             if (ug==0) begin
                 if(bitadr==24) ukprdy <= 1;			// ignore first 3 bytes
@@ -364,7 +355,6 @@ module ukp(
     assign sample = inst_ready & state == S_OPCODE & inst == 4'b1101 & timing == 4; // IN
     assign record = connected & ~nak;
     assign ukpstb = ~nrzon & ukprdy & (bitadr[2:0] == 3'b100) & (timing == 2);
-    reg    dpi, dmi; 
     reg    ukprdyd;
     reg    nakd;
 endmodule
