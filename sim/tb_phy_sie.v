@@ -381,6 +381,13 @@ module tb_phy_sie;
                 end
             end
             $display("PASS [FS_IN_64B_DMA]: 64B zero-copy BRAM DMA + HW ACK OK");
+            // STAT.rx_len must stay valid until the next USB_XFER, whatever SOFs do meanwhile
+            repeat (110000) @(posedge clk);
+            bus_rd(32'h1000_0000, v);
+            if (v[10:4] !== 7'd64) begin
+                $display("FAIL [RX_LEN_HOLD]: rx_len=%0d after SOF, exp 64", v[10:4]);
+                fail_cnt = fail_cnt + 1;
+            end else $display("PASS [RX_LEN_HOLD]: rx_len survives SOF");
         end
 
         // 6. FS OUT ZLP (len=0) -> ACK
