@@ -150,7 +150,8 @@ module usb_sie_phy #(
     reg        rx_last_jk;
     reg [7:0]  sreg;
 
-    reg [6:0]  byte_cnt;     // Counts UP (+1) ONLY
+    reg [6:0]  byte_cnt;     // Counts UP (+1) ONLY. STAT.rx_len after an IN, so SOF must not use it
+    reg [1:0]  sof_cnt;      // SOF bytes sent (0..3)
     reg [1:0]  crc_st;       // 3=awaiting DATA_PID, 2=payload+2 CRC left, 1=CRC_HI left, 0=none
     reg        tx_crc_mode;  // 1 = shifting ~crc16_reg[0] directly out to bus!
     reg        crc16_en;     // 1 = stepping CRC16 LFSR on TX payload bits
@@ -194,8 +195,9 @@ module usb_sie_phy #(
     wire [6:0] gap_init = xfer_fs ? (~7'd10) : (~7'd80);
     wire [6:0] to_init  = xfer_fs ? (~7'd12) : (~7'd55);
 
-    wire [7:0] fixed_tx_byte = (byte_cnt[1:0] == 2'd1) ? 8'hA5 :
-                               (byte_cnt[1:0] == 2'd2) ? 8'h00 : 8'h10;
+    wire [7:0] fixed_tx_byte = (sof_cnt == 2'd0) ? 8'hA5 :
+                               (sof_cnt == 2'd1) ? 8'h00 : 8'h10;
+    wire       tx_more       = (phase == PH_SOF) ? (sof_cnt != 2'd3) : (byte_cnt != 7'd0);
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -228,6 +230,7 @@ module usb_sie_phy #(
             rx_last_jk   <= 1'b1;
             sreg         <= 8'h00;
             byte_cnt     <= 7'd0;
+            sof_cnt      <= 2'd0;
             crc_st       <= 2'd0;
             tx_crc_mode  <= 1'b0;
             crc16_en     <= 1'b0;
@@ -372,7 +375,9 @@ module usb_sie_phy #(
                                 cur_fs     <= (phase == PH_SOF) ? ctrl_root_fs : xfer_fs;
                                 if (phase == PH_SOF || phase == PH_TOK) begin
                                     got_pid  <= 1'b0;
-                                    byte_cnt <= 7'd125;
+                                    sof_cnt  <= 2'd0;
+                                    if (phase == PH_TOK)
+                                        byte_cnt <= 7'd125;
                                     crc_st   <= 2'd0;
                                 end else if (phase == PH_DATA) begin
                                     got_pid  <= 1'b0;
@@ -412,10 +417,11 @@ module usb_sie_phy #(
                                         sreg    <= pre_act ? 8'h3C : 8'hD2;
                                         bit_cnt <= 3'd0;
                                         got_pid <= 1'b0;
-                                    end else if (!(pre_act || phase == PH_ACK) && (byte_cnt != 7'd0)) begin
+                                    end else if (!(pre_act || phase == PH_ACK) && tx_more) begin
                                         sreg     <= use_tx_dma ? dma_rdata : fixed_tx_byte;
                                         bit_cnt  <= 3'd0;
-                                        byte_cnt <= byte_cnt + 7'd1;
+                                        if (phase == PH_SOF) sof_cnt  <= sof_cnt + 2'd1;
+                                        else                 byte_cnt <= byte_cnt + 7'd1;
                                         if (!pre_act && phase == PH_DATA) begin
                                             if (crc_st == 2'd3) crc_st   <= 2'd2;
                                             else                crc16_en <= 1'b1;
