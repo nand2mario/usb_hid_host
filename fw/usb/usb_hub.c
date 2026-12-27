@@ -3,6 +3,7 @@
 
 #if CFG_HUB
 
+#define HUB_FEAT_PORT_ENABLE     1U
 #define HUB_FEAT_PORT_RESET      4U
 #define HUB_FEAT_PORT_POWER      8U
 #define HUB_FEAT_C_PORT_CONN     16U
@@ -70,6 +71,8 @@ void usb_hub_poll(void) {
                 delay_ms(10);
                 if (usb_enumerate_device((uint8_t)(p + 1U), is_ls ? 0U : 1U, (hub_fs && is_ls) ? 1U : 0U, p) == 0) {
                     g_hub_pconn |= pmask;
+                } else {
+                    hub_port_feat(0x01, HUB_FEAT_PORT_ENABLE, p); /* Only one device may wait at address 0 */
                 }
             }
         } else if (!is_conn && (g_hub_pconn & pmask)) {

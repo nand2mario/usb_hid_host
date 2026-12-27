@@ -122,7 +122,7 @@ CORE_SRCS := \
 	rtl/usb_hid_host_min.v \
 	rtl/usb_hid_host.v
 
-.PHONY: all fw fw-sim update-prebuilt sim-phy-sie sim-soc sim-minimal test-all test-configs \
+.PHONY: all fw fw-sim update-prebuilt sim-phy-sie sim-soc sim-hub-slow sim-minimal test-all test-configs \
         synth-audit bitstream-console60k flash-console60k bitstream-nano20k flash-nano20k \
         clean-fw clean
 
@@ -176,6 +176,12 @@ sim-soc: fw-sim
 	  -o $(BUILD)/tb_host.vvp $(CORE_SRCS) sim/usb_phy_gpio.v sim/tb_usb_hid_host.v
 	$(VVP) $(BUILD)/tb_host.vvp
 
+# A hub with a device that is not ready in time: the mouse next to it must still work
+sim-hub-slow: fw-sim
+	$(IVERILOG) -g2012 -DINIT_BRAM_HEX -DSERV_CLEAR_RAM -I$(BUILD) \
+	  -o $(BUILD)/tb_hub_slow.vvp $(CORE_SRCS) sim/usb_phy_gpio.v sim/tb_hub_slow_device.v
+	$(VVP) $(BUILD)/tb_hub_slow.vvp
+
 test-all: sim-phy-sie sim-minimal
 	$(MAKE) sim-soc CFG_MIDI=1 DEV_MODE=0
 	$(MAKE) sim-soc CFG_MIDI=1 DEV_MODE=1
@@ -183,6 +189,7 @@ test-all: sim-phy-sie sim-minimal
 	$(MAKE) sim-soc CFG_MIDI=1 DEV_MODE=3
 	$(MAKE) sim-soc CFG_MIDI=1 DEV_MODE=4
 	$(MAKE) sim-soc CFG_MIDI=1 DEV_MODE=5
+	$(MAKE) sim-hub-slow
 
 test-configs:
 	# Default config (CFG_MIDI=0, OPT=lut) -> 8 KB
